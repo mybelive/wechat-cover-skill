@@ -1,0 +1,27 @@
+{
+  "code": "wechat-cover-skill",
+  "version": "0.1.0",
+  "type": "skill",
+  "source": "生财 SkillHub",
+  "url": "https://scys.com/skillhub/skills/skl_wechat-cover-skill",
+  "displayName": "公众号头图：给一篇文章配一张专属封面",
+  "description": "给一篇文章，挑出那句最上镜的话，翻成具体画面再出图，裁好公众号封面全套尺寸。",
+  "examplePrompts": [
+    "给这篇公众号稿子配一张头图：~/文章/这周要发的稿子.md",
+    "看看这篇文章适合画什么封面，先给我两个画面方案",
+    "帮我把这张底图裁成公众号封面尺寸",
+    "给这篇讲中年职场危机的文章出一张不套模板的封面图"
+  ],
+  "itCanHelpYou": [
+    "从文章里挑出能画成画面的那一句，而不是让你先想画面",
+    "先给 2 个画面方案，挑好了再出图，不浪费生成次数",
+    "一次输出 900×383 / 1800×766 / 344×146 全套尺寸，并出 344 小图验收"
+  ],
+  "dependsOn": [],
+  "runEvents": [
+    {"key": "sentence_picked", "name": "选定上镜句", "when": "读完文章并选定上镜句之后上报"},
+    {"key": "scenes_proposed", "name": "给出画面方案", "when": "向用户给出两个画面方案之后上报"},
+    {"key": "base_generated", "name": "生成底图", "when": "底图生成并保存之后上报"},
+    {"key": "cover_composed", "name": "出全套尺寸", "when": "compose.py 输出全套尺寸之后上报"}
+  ]
+}
