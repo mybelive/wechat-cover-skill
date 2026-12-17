@@ -4,22 +4,31 @@
 公众号头图合成 —— 一条命令出全套尺寸。
 
 用法：
-    # 只裁纯图（不要字）
+    # 只裁纯图（不要字）；--outdir 可省略，默认写到当前工作目录
     python3 compose.py --src 原图/x.jpg --slug 我的文章 --outdir ./案例/x
 
     # 裁图 + 叠标题（| 分隔多行）
     python3 compose.py --src 原图/x.jpg --slug 我的文章 --outdir ./案例/x \
         --title "上半句，|下半句" --accent E8C88A --size 100
 
-产出（都在 --outdir 下）：
+产出（都在 --outdir 下，只新建文件，不改已有文件）：
     {slug}_纯图_1800x766.png   2 倍图，正文头图 / 转发卡片用
     {slug}_纯图_900x383.png    公众号封面上传用（主推）
     {slug}_带字_1800x766.png
     {slug}_带字_900x383.png
     {slug}_小图_344x146.png    ★ 手机信息流真实尺寸，必看
+
+写入安全规则（脚本内置校验）：
+    --outdir   默认当前工作目录；只能是当前工作目录内的相对路径，
+               拒绝绝对路径、~、盘符、.. 以及任何符号链接（含父级目录）
+    --slug     只允许单段安全文件名：汉字、字母、数字、_、-
+               不能含空格、点、斜杠、.. 等路径字符
+    同名不覆盖  目标已存在（含符号链接）时自动改用 {slug}-2、{slug}-3…，
+               并以独占创建（O_EXCL）落盘，绝不会覆盖任何已有文件
 """
 import argparse
 import os
+import re
 import sys
 
 try:
@@ -151,11 +160,92 @@ def hex2rgb(s):
     return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4))
 
 
+# ---------- 输出路径安全 ----------
+# 1) --outdir 只能是当前工作目录内的相对路径；拒绝绝对路径 / ~ / 盘符 / .. / 符号链接
+# 2) --slug 只能是单段安全文件名（汉字、字母、数字、_、-），杜绝路径分隔符和 ..
+# 3) 只新建文件：同名（含符号链接）存在就换 <slug>-2、-3…；用 'xb' 独占创建落盘
+
+SLUG_RE = re.compile(r"^[\w-]+$")
+RESERVED_NAMES = {"con", "prn", "aux", "nul"} | {
+    f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10)
+}
+
+
+def validate_slug(slug):
+    """slug 必须是单段安全文件名：汉字、字母、数字、_、-，长度有限。"""
+    if not slug or len(slug.encode("utf-8")) > 120:
+        raise SystemExit("--slug 不能为空，且不超过 120 字节")
+    if not SLUG_RE.match(slug) or slug.lower() in RESERVED_NAMES:
+        raise SystemExit(
+            "--slug 只允许单段安全文件名：汉字、字母、数字、_ 和 -；"
+            "不能含空格、点、斜杠、.. 等路径字符。例：--slug 35岁职场人"
+        )
+
+
+def resolve_outdir(outdir_arg):
+    """把 --outdir 解析成当前工作目录内的真实目录（必要时逐级新建）。
+    只接受相对路径；拒绝绝对路径、~、盘符、.. 和符号链接；返回真实路径并复核仍在 cwd 内。"""
+    root = os.path.realpath(os.getcwd())
+    raw = "." if outdir_arg is None or outdir_arg == "" else outdir_arg
+    if ":" in raw or raw.startswith("~") or os.path.isabs(raw):
+        raise SystemExit("--outdir 只接受当前工作目录内的相对路径（不允许绝对路径、盘符或 ~）")
+    parts = [p for p in re.split(r"[\\/]+", raw) if p not in ("", ".")]
+    if ".." in parts:
+        raise SystemExit("--outdir 不允许包含 ..（不能跳出当前工作目录）")
+    cur = root
+    for name in parts:
+        cur = os.path.join(cur, name)
+        if os.path.islink(cur):
+            raise SystemExit(f"--outdir 路径经过符号链接，拒绝写入：{cur}")
+        if os.path.lexists(cur):
+            if not os.path.isdir(cur):
+                raise SystemExit(f"--outdir 路径被同名文件占用：{cur}")
+        else:
+            os.mkdir(cur, 0o755)
+    real = os.path.realpath(cur)
+    if os.path.commonpath([root, real]) != root:
+        raise SystemExit("--outdir 解析后的真实路径跑出了当前工作目录，拒绝写入")
+    return real
+
+
+def plan_jobs(outdir, slug, base, titled, with_title):
+    """挑一组还不存在的输出文件名；重名就换 <slug>-2、<slug>-3…，绝不覆盖已有文件。
+    返回 (实际前缀, [(文件名, 图像, 保存参数), …])"""
+    render = {
+        ("纯图", W, H): (base, {}),
+        ("纯图", 900, 383): (base.resize((900, 383), Image.LANCZOS), {"optimize": True}),
+        ("小图", 344, 146): (base.resize((344, 146), Image.LANCZOS), {}),
+    }
+    if with_title:
+        render[("带字", W, H)] = (titled, {})
+        render[("带字", 900, 383)] = (titled.resize((900, 383), Image.LANCZOS), {"optimize": True})
+    specs = [("纯图", W, H), ("纯图", 900, 383)]
+    if with_title:
+        specs += [("带字", W, H), ("带字", 900, 383)]
+    specs += [("小图", 344, 146)]
+    for n in range(1, 1000):
+        stem = slug if n == 1 else f"{slug}-{n}"
+        names = [f"{stem}_{label}_{w}x{h}.png" for label, w, h in specs]
+        if not any(os.path.lexists(os.path.join(outdir, nm)) for nm in names):
+            jobs = [(nm, *render[spec]) for nm, spec in zip(names, specs)]
+            return stem, jobs
+    raise SystemExit("同名文件太多（slug-2 … slug-999 都被占用），换个 --slug 吧")
+
+
+def save_new_image(im, path, **kw):
+    """独占创建新文件再写入：目标已存在（含符号链接）直接失败，绝不覆盖。"""
+    with open(path, "xb") as f:
+        im.save(f, format="PNG", **kw)
+    return path
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", required=True, help="原始生成图")
-    ap.add_argument("--slug", required=True, help="文件名前缀")
-    ap.add_argument("--outdir", default=".", help="输出目录")
+    ap.add_argument("--slug", required=True,
+                    help="文件名前缀：只允许汉字、字母、数字、_、-（单段安全文件名）")
+    ap.add_argument("--outdir", default=None,
+                    help="输出目录：当前工作目录内的相对路径（默认当前目录）；不接受绝对路径、.. 或符号链接")
     ap.add_argument("--title", default="", help="标题，| 分隔多行；留空则只出纯图")
     ap.add_argument("--accent", default="E8C88A", help="强调色条 hex，如 E8C88A / 7FD4E8")
     ap.add_argument("--font", default="hei", choices=list(FONTS))
@@ -163,30 +253,41 @@ def main():
     ap.add_argument("--cy", type=float, default=0.45, help="裁切中心相对高度，0.3~0.5")
     a = ap.parse_args()
 
-    os.makedirs(a.outdir, exist_ok=True)
+    # 先校验全部路径参数，再碰文件系统
+    validate_slug(a.slug)
+    with_title = bool(a.title.strip())
+    outdir = resolve_outdir(a.outdir)
+
     src = Image.open(a.src).convert("RGB")
     print(f"原图 {src.size[0]}x{src.size[1]}")
 
     base = crop_235(src, a.cy).resize((W, H), Image.LANCZOS)
-    outs = []
-
-    p = os.path.join(a.outdir, f"{a.slug}_纯图_{W}x{H}.png")
-    base.save(p, quality=95); outs.append(p)
-    p = os.path.join(a.outdir, f"{a.slug}_纯图_900x383.png")
-    base.resize((900, 383), Image.LANCZOS).save(p, quality=92, optimize=True); outs.append(p)
-
-    if a.title.strip():
+    titled = None
+    if with_title:
         lines = [x.strip() for x in a.title.split("|") if x.strip()]
         titled = add_title(base, lines, hex2rgb(a.accent), a.font, a.size)
-        p = os.path.join(a.outdir, f"{a.slug}_带字_{W}x{H}.png")
-        titled.save(p, quality=95); outs.append(p)
-        p = os.path.join(a.outdir, f"{a.slug}_带字_900x383.png")
-        titled.resize((900, 383), Image.LANCZOS).save(p, quality=93, optimize=True); outs.append(p)
 
-    small = os.path.join(a.outdir, f"{a.slug}_小图_344x146.png")
-    base.resize((344, 146), Image.LANCZOS).save(small); outs.append(small)
+    stem, jobs = plan_jobs(outdir, a.slug, base, titled, with_title)
+    if stem != a.slug:
+        print(f"  ! 已有同名文件，改用新前缀 {stem}（不覆盖旧文件）")
 
-    print("\n产出：")
+    outs, created = [], []
+    try:
+        for nm, im, kw in jobs:
+            path = os.path.join(outdir, nm)
+            save_new_image(im, path, **kw)
+            created.append(path)
+            outs.append(path)
+    except FileExistsError:
+        # 预检之后目标被别的程序抢先创建：清掉本次新建的部分并中止，不碰任何旧文件
+        for p in created:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        raise SystemExit("写入时遇到同名文件（可能被其他程序刚创建），已中止，请重跑（会自动换名）")
+
+    print(f"\n产出（{outdir}）：")
     for f in outs:
         kb = os.path.getsize(f) // 1024
         flag = "  ← 手机真实尺寸，必看" if "344x146" in f else ""

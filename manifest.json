@@ -1,6 +1,7 @@
 {
   "code": "wechat-cover-skill",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "changelog": "修复 compose.py 输出路径安全校验：--slug 限单段安全文件名（汉字/字母/数字/_/-），--outdir 仅限当前工作目录内的相对路径（拒绝绝对路径、~、.. 和符号链接），只新建文件、遇同名自动改用 <slug>-2 不覆盖已有文件。",
   "type": "skill",
   "source": "生财 SkillHub",
   "url": "https://scys.com/skillhub/skills/skl_wechat-cover-skill",
